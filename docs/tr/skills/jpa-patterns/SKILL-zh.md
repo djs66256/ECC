@@ -1,0 +1,153 @@
+---
+name: jpa-patterns
+description: Spring Boot 中用于实体设计、关系映射、查询优化、事务、审计、索引、分页和连接池的 JPA/Hibernate 模式。
+origin: ECC
+translated_from: SKILL.md
+translated_at: 2026-06-22
+---
+
+# JPA/Hibernate 模式
+
+在 Spring Boot 中进行数据建模、仓库（Repository）和性能调优时使用。
+
+## 何时使用
+
+- 设计 JPA 实体（Entity）和表映射时
+- 定义关系时（@OneToMany、@ManyToOne、@ManyToMany）
+- 优化查询时（N+1 预防、抓取策略（Fetch Strategy）、投影（Projection））
+- 配置事务（Transaction）、审计（Auditing）或软删除（Soft Delete）时
+- 设置分页、排序或自定义仓库（Repository）方法时
+- 配置连接池（HikariCP）或二级缓存（Second-Level Cache）时
+
+## 实体设计（Entity Tasarımı）
+
+```java
+@Entity
+@Table(name = "markets", indexes = {
+  @Index(name = "idx_markets_slug", columnList = "slug", unique = true)
+})
+@EntityListeners(AuditingEntityListener.class)
+public class MarketEntity {
+  @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+  private Long id;
+
+  @Column(nullable = false, length = 200)
+  private String name;
+
+  @Column(nullable = false, unique = true, length = 120)
+  private String slug;
+
+  @Enumerated(EnumType.STRING)
+  private MarketStatus status = MarketStatus.ACTIVE;
+
+  @CreatedDate private Instant createdAt;
+  @LastModifiedDate private Instant updatedAt;
+}
+```
+
+启用审计（Auditing）：
+```java
+@Configuration
+@EnableJpaAuditing
+class JpaConfig {}
+```
+
+## 关系与 N+1 预防
+
+```java
+@OneToMany(mappedBy = "market", cascade = CascadeType.ALL, orphanRemoval = true)
+private List<PositionEntity> positions = new ArrayList<>();
+```
+
+- 默认使用懒加载（Lazy Loading）；需要时在查询中使用 `JOIN FETCH`
+- 避免在集合中使用 `EAGER` 加载；为读取路径使用 DTO 投影（Projection）
+
+```java
+@Query("select m from MarketEntity m left join fetch m.positions where m.id = :id")
+Optional<MarketEntity> findWithPositions(@Param("id") Long id);
+```
+
+## 仓库模式（Repository Kalıpları）
+
+```java
+public interface MarketRepository extends JpaRepository<MarketEntity, Long> {
+  Optional<MarketEntity> findBySlug(String slug);
+
+  @Query("select m from MarketEntity m where m.status = :status")
+  Page<MarketEntity> findByStatus(@Param("status") MarketStatus status, Pageable pageable);
+}
+```
+
+- 轻量查询使用投影（Projection）：
+```java
+public interface MarketSummary {
+  Long getId();
+  String getName();
+  MarketStatus getStatus();
+}
+Page<MarketSummary> findAllBy(Pageable pageable);
+```
+
+## 事务（Transaction'lar）
+
+- 服务方法使用 `@Transactional` 注解
+- 为读取路径使用 `@Transactional(readOnly = true)` 以优化性能
+- 谨慎选择传播行为（Propagation）；避免长时间事务
+
+```java
+@Transactional
+public Market updateStatus(Long id, MarketStatus status) {
+  MarketEntity entity = repo.findById(id)
+      .orElseThrow(() -> new EntityNotFoundException("Market"));
+  entity.setStatus(status);
+  return Market.from(entity);
+}
+```
+
+## 分页（Sayfalama）
+
+```java
+PageRequest page = PageRequest.of(pageNumber, pageSize, Sort.by("createdAt").descending());
+Page<MarketEntity> markets = repo.findByStatus(MarketStatus.ACTIVE, page);
+```
+
+对于基于游标的分页，在 JPQL 中添加 `id > :lastId` 以及排序条件。
+
+## 索引与性能（İndeksleme ve Performans）
+
+- 为常用过滤条件添加索引（`status`、`slug`、外键（Foreign Key））
+- 使用符合查询模式的复合索引（Composite Index）（`status, created_at`）
+- 避免使用 `select *`；只投影所需的列
+- 使用 `saveAll` 和 `hibernate.jdbc.batch_size` 批量处理写入操作
+
+## 连接池（Connection Pooling / HikariCP）
+
+推荐配置：
+```
+spring.datasource.hikari.maximum-pool-size=20
+spring.datasource.hikari.minimum-idle=5
+spring.datasource.hikari.connection-timeout=30000
+spring.datasource.hikari.validation-timeout=5000
+```
+
+PostgreSQL LOB 处理需添加：
+```
+spring.jpa.properties.hibernate.jdbc.lob.non_contextual_creation=true
+```
+
+## 缓存（Caching）
+
+- 一级缓存（1st-Level Cache）基于每个 EntityManager；避免在事务间持有实体
+- 对于读密集型实体，谨慎考虑使用二级缓存（Second-Level Cache）；验证过期策略（Eviction Strategy）
+
+## 迁移（Migration'lar）
+
+- 使用 Flyway 或 Liquibase；生产环境中绝不依赖 Hibernate 自动 DDL
+- 保持迁移的幂等性和增量性；没有计划时避免删除列
+
+## 数据访问测试（Veri Erişimi Testi）
+
+- 优先使用带 Testcontainers 的 `@DataJpaTest` 以反映生产环境
+- 使用日志断言 SQL 效率：设置 `logging.level.org.hibernate.SQL=DEBUG` 和 `logging.level.org.hibernate.orm.jdbc.bind=TRACE` 以查看参数值
+
+**记住**：保持实体简洁、查询有目的性、事务简短。通过抓取策略（Fetch Strategy）和投影（Projection）预防 N+1 问题，并为读写路径建立索引。

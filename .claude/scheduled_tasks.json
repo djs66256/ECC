@@ -1,10 +1,3 @@
 {
-  "tasks": [
-    {
-      "id": "1d564008",
-      "cron": "0 18 22 6 *",
-      "prompt": "继续批量翻译 ECC 仓库中的 Markdown 文件。从 /tmp/all_md_files.txt 中下一个未处理的文件开始（上次处理到 ~1273 行），每次 5 个并发 translator:translator-agent，按同样规则创建 -zh.md 文件并验证。继续直到所有文件处理完毕。",
-      "createdAt": 1782031971580
-    }
-  ]
+  "tasks": []
 }

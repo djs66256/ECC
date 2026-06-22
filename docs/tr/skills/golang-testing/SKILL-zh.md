@@ -1,0 +1,722 @@
+---
+name: golang-testing
+description: 涵盖表格驱动测试 (Table-driven tests)、子测试 (Subtests)、基准测试 (Benchmarks)、模糊测试 (Fuzzing) 和测试覆盖率 (Test coverage) 的 Go 测试模式。遵循 TDD 方法论及惯用 Go (idiomatic Go) 实践。
+origin: ECC
+translated_from: SKILL.md
+translated_at: 2026-06-22
+---
+
+# Go 测试模式 (Go Test Patterns)
+
+遵循 TDD 方法论编写可靠、易于维护的测试的全面 Go 测试模式。
+
+## 何时启用 (When to Activate)
+
+- 编写新的 Go 函数或方法时
+- 为现有代码添加测试覆盖率时
+- 为性能关键型代码创建基准测试时
+- 为输入验证实现模糊测试 (Fuzzing) 时
+- 在 Go 项目中遵循 TDD 工作流 (TDD workflow) 时
+
+## Go 的 TDD 工作流 (TDD Workflow for Go)
+
+### RED-GREEN-REFACTOR 循环
+
+```
+RED     → 先写一个失败的测试
+GREEN   → 编写最简代码使测试通过
+REFACTOR → 保持测试通过的同时改进代码
+REPEAT  → 继续下一个需求
+```
+
+### Go 中逐步 TDD (Step-by-Step TDD in Go)
+
+```go
+// Adım 1: Interface/signature'ı tanımla
+// calculator.go
+package calculator
+
+func Add(a, b int) int {
+    panic("not implemented") // Placeholder
+}
+
+// Adım 2: Başarısız test yaz (RED)
+// calculator_test.go
+package calculator
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+    got := Add(2, 3)
+    want := 5
+    if got != want {
+        t.Errorf("Add(2, 3) = %d; want %d", got, want)
+    }
+}
+
+// Adım 3: Testi çalıştır - FAIL'i doğrula
+// $ go test
+// --- FAIL: TestAdd (0.00s)
+// panic: not implemented
+
+// Adım 4: Minimal kodu implement et (GREEN)
+func Add(a, b int) int {
+    return a + b
+}
+
+// Adım 5: Testi çalıştır - PASS'i doğrula
+// $ go test
+// PASS
+
+// Adım 6: Gerekirse refactor et, testlerin hala geçtiğini doğrula
+```
+
+## 表格驱动测试 (Table-Driven Tests)
+
+Go 测试的标准模式。用最简代码实现全面覆盖率。
+
+```go
+func TestAdd(t *testing.T) {
+    tests := []struct {
+        name     string
+        a, b     int
+        expected int
+    }{
+        {"positive numbers", 2, 3, 5},
+        {"negative numbers", -1, -2, -3},
+        {"zero values", 0, 0, 0},
+        {"mixed signs", -1, 1, 0},
+        {"large numbers", 1000000, 2000000, 3000000},
+    }
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            got := Add(tt.a, tt.b)
+            if got != tt.expected {
+                t.Errorf("Add(%d, %d) = %d; want %d",
+                    tt.a, tt.b, got, tt.expected)
+            }
+        })
+    }
+}
+```
+
+### 带错误处理的表格驱动测试 (Table-Driven Tests with Error Cases)
+
+```go
+func TestParseConfig(t *testing.T) {
+    tests := []struct {
+        name    string
+        input   string
+        want    *Config
+        wantErr bool
+    }{
+        {
+            name:  "valid config",
+            input: `{"host": "localhost", "port": 8080}`,
+            want:  &Config{Host: "localhost", Port: 8080},
+        },
+        {
+            name:    "invalid JSON",
+            input:   `{invalid}`,
+            wantErr: true,
+        },
+        {
+            name:    "empty input",
+            input:   "",
+            wantErr: true,
+        },
+        {
+            name:  "minimal config",
+            input: `{}`,
+            want:  &Config{}, // Sıfır değer config
+        },
+    }
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            got, err := ParseConfig(tt.input)
+
+            if tt.wantErr {
+                if err == nil {
+                    t.Error("expected error, got nil")
+                }
+                return
+            }
+
+            if err != nil {
+                t.Fatalf("unexpected error: %v", err)
+            }
+
+            if !reflect.DeepEqual(got, tt.want) {
+                t.Errorf("got %+v; want %+v", got, tt.want)
+            }
+        })
+    }
+}
+```
+
+## 子测试和子基准测试 (Subtests and Sub-benchmarks)
+
+### 组织相关测试 (Organizing Related Tests)
+
+```go
+func TestUser(t *testing.T) {
+    // Tüm subtestler tarafından paylaşılan setup
+    db := setupTestDB(t)
+
+    t.Run("Create", func(t *testing.T) {
+        user := &User{Name: "Alice"}
+        err := db.CreateUser(user)
+        if err != nil {
+            t.Fatalf("CreateUser failed: %v", err)
+        }
+        if user.ID == "" {
+            t.Error("expected user ID to be set")
+        }
+    })
+
+    t.Run("Get", func(t *testing.T) {
+        user, err := db.GetUser("alice-id")
+        if err != nil {
+            t.Fatalf("GetUser failed: %v", err)
+        }
+        if user.Name != "Alice" {
+            t.Errorf("got name %q; want %q", user.Name, "Alice")
+        }
+    })
+
+    t.Run("Update", func(t *testing.T) {
+        // ...
+    })
+
+    t.Run("Delete", func(t *testing.T) {
+        // ...
+    })
+}
+```
+
+### 并行子测试 (Parallel Subtests)
+
+```go
+func TestParallel(t *testing.T) {
+    tests := []struct {
+        name  string
+        input string
+    }{
+        {"case1", "input1"},
+        {"case2", "input2"},
+        {"case3", "input3"},
+    }
+
+    for _, tt := range tests {
+        tt := tt // Range değişkenini yakala
+        t.Run(tt.name, func(t *testing.T) {
+            t.Parallel() // Subtestleri paralel çalıştır
+            result := Process(tt.input)
+            // assertion'lar...
+            _ = result
+        })
+    }
+}
+```
+
+## 测试辅助函数 (Test Helpers)
+
+### 辅助函数 (Helper Functions)
+
+```go
+func setupTestDB(t *testing.T) *sql.DB {
+    t.Helper() // Bunu helper fonksiyon olarak işaretle
+
+    db, err := sql.Open("sqlite3", ":memory:")
+    if err != nil {
+        t.Fatalf("failed to open database: %v", err)
+    }
+
+    // Test bittiğinde temizlik
+    t.Cleanup(func() {
+        db.Close()
+    })
+
+    // Migration'ları çalıştır
+    if _, err := db.Exec(schema); err != nil {
+        t.Fatalf("failed to create schema: %v", err)
+    }
+
+    return db
+}
+
+func assertNoError(t *testing.T, err error) {
+    t.Helper()
+    if err != nil {
+        t.Fatalf("unexpected error: %v", err)
+    }
+}
+
+func assertEqual[T comparable](t *testing.T, got, want T) {
+    t.Helper()
+    if got != want {
+        t.Errorf("got %v; want %v", got, want)
+    }
+}
+```
+
+### 临时文件和目录 (Temporary Files and Directories)
+
+```go
+func TestFileProcessing(t *testing.T) {
+    // Geçici dizin oluştur - otomatik olarak temizlenir
+    tmpDir := t.TempDir()
+
+    // Test dosyası oluştur
+    testFile := filepath.Join(tmpDir, "test.txt")
+    err := os.WriteFile(testFile, []byte("test content"), 0644)
+    if err != nil {
+        t.Fatalf("failed to create test file: %v", err)
+    }
+
+    // Testi çalıştır
+    result, err := ProcessFile(testFile)
+    if err != nil {
+        t.Fatalf("ProcessFile failed: %v", err)
+    }
+
+    // Assert...
+    _ = result
+}
+```
+
+## 黄金文件 (Golden Files)
+
+针对存储在 `testdata/` 中的预期输出文件进行测试。
+
+```go
+var update = flag.Bool("update", false, "update golden files")
+
+func TestRender(t *testing.T) {
+    tests := []struct {
+        name  string
+        input Template
+    }{
+        {"simple", Template{Name: "test"}},
+        {"complex", Template{Name: "test", Items: []string{"a", "b"}}},
+    }
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            got := Render(tt.input)
+
+            golden := filepath.Join("testdata", tt.name+".golden")
+
+            if *update {
+                // Golden dosyayı güncelle: go test -update
+                err := os.WriteFile(golden, got, 0644)
+                if err != nil {
+                    t.Fatalf("failed to update golden file: %v", err)
+                }
+            }
+
+            want, err := os.ReadFile(golden)
+            if err != nil {
+                t.Fatalf("failed to read golden file: %v", err)
+            }
+
+            if !bytes.Equal(got, want) {
+                t.Errorf("output mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+            }
+        })
+    }
+}
+```
+
+## 基于接口的模拟 (Mocking with Interfaces)
+
+### 接口驱动的模拟 (Interface-Based Mocking)
+
+```go
+// Bağımlılıklar için interface tanımlayın
+type UserRepository interface {
+    GetUser(id string) (*User, error)
+    SaveUser(user *User) error
+}
+
+// Production implementasyonu
+type PostgresUserRepository struct {
+    db *sql.DB
+}
+
+func (r *PostgresUserRepository) GetUser(id string) (*User, error) {
+    // Gerçek veritabanı sorgusu
+}
+
+// Testler için mock implementasyon
+type MockUserRepository struct {
+    GetUserFunc  func(id string) (*User, error)
+    SaveUserFunc func(user *User) error
+}
+
+func (m *MockUserRepository) GetUser(id string) (*User, error) {
+    return m.GetUserFunc(id)
+}
+
+func (m *MockUserRepository) SaveUser(user *User) error {
+    return m.SaveUserFunc(user)
+}
+
+// Mock kullanarak test
+func TestUserService(t *testing.T) {
+    mock := &MockUserRepository{
+        GetUserFunc: func(id string) (*User, error) {
+            if id == "123" {
+                return &User{ID: "123", Name: "Alice"}, nil
+            }
+            return nil, ErrNotFound
+        },
+    }
+
+    service := NewUserService(mock)
+
+    user, err := service.GetUserProfile("123")
+    if err != nil {
+        t.Fatalf("unexpected error: %v", err)
+    }
+    if user.Name != "Alice" {
+        t.Errorf("got name %q; want %q", user.Name, "Alice")
+    }
+}
+```
+
+## 基准测试 (Benchmarks)
+
+### 基础基准测试 (Basic Benchmarks)
+
+```go
+func BenchmarkProcess(b *testing.B) {
+    data := generateTestData(1000)
+    b.ResetTimer() // Setup süresini sayma
+
+    for i := 0; i < b.N; i++ {
+        Process(data)
+    }
+}
+
+// Çalıştır: go test -bench=BenchmarkProcess -benchmem
+// Çıktı: BenchmarkProcess-8   10000   105234 ns/op   4096 B/op   10 allocs/op
+```
+
+### 不同数据规模的基准测试 (Benchmarks with Different Sizes)
+
+```go
+func BenchmarkSort(b *testing.B) {
+    sizes := []int{100, 1000, 10000, 100000}
+
+    for _, size := range sizes {
+        b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+            data := generateRandomSlice(size)
+            b.ResetTimer()
+
+            for i := 0; i < b.N; i++ {
+                // Zaten sıralanmış veriyi sıralamaktan kaçınmak için kopya oluştur
+                tmp := make([]int, len(data))
+                copy(tmp, data)
+                sort.Ints(tmp)
+            }
+        })
+    }
+}
+```
+
+### 内存分配基准测试 (Memory Allocation Benchmarks)
+
+```go
+func BenchmarkStringConcat(b *testing.B) {
+    parts := []string{"hello", "world", "foo", "bar", "baz"}
+
+    b.Run("plus", func(b *testing.B) {
+        for i := 0; i < b.N; i++ {
+            var s string
+            for _, p := range parts {
+                s += p
+            }
+            _ = s
+        }
+    })
+
+    b.Run("builder", func(b *testing.B) {
+        for i := 0; i < b.N; i++ {
+            var sb strings.Builder
+            for _, p := range parts {
+                sb.WriteString(p)
+            }
+            _ = sb.String()
+        }
+    })
+
+    b.Run("join", func(b *testing.B) {
+        for i := 0; i < b.N; i++ {
+            _ = strings.Join(parts, "")
+        }
+    })
+}
+```
+
+## 模糊测试 (Fuzzing) (Go 1.18+)
+
+### 基础模糊测试 (Basic Fuzz Test)
+
+```go
+func FuzzParseJSON(f *testing.F) {
+    // Seed corpus ekle
+    f.Add(`{"name": "test"}`)
+    f.Add(`{"count": 123}`)
+    f.Add(`[]`)
+    f.Add(`""`)
+
+    f.Fuzz(func(t *testing.T, input string) {
+        var result map[string]interface{}
+        err := json.Unmarshal([]byte(input), &result)
+
+        if err != nil {
+            // Rastgele input için geçersiz JSON beklenebilir
+            return
+        }
+
+        // Parsing başarılıysa, yeniden encoding çalışmalı
+        _, err = json.Marshal(result)
+        if err != nil {
+            t.Errorf("Marshal failed after successful Unmarshal: %v", err)
+        }
+    })
+}
+
+// Çalıştır: go test -fuzz=FuzzParseJSON -fuzztime=30s
+```
+
+### 多输入模糊测试 (Fuzz Test with Multiple Inputs)
+
+```go
+func FuzzCompare(f *testing.F) {
+    f.Add("hello", "world")
+    f.Add("", "")
+    f.Add("abc", "abc")
+
+    f.Fuzz(func(t *testing.T, a, b string) {
+        result := Compare(a, b)
+
+        // Özellik: Compare(a, a) her zaman 0'a eşit olmalı
+        if a == b && result != 0 {
+            t.Errorf("Compare(%q, %q) = %d; want 0", a, b, result)
+        }
+
+        // Özellik: Compare(a, b) ve Compare(b, a) zıt işarete sahip olmalı
+        reverse := Compare(b, a)
+        if (result > 0 && reverse >= 0) || (result < 0 && reverse <= 0) {
+            if result != 0 || reverse != 0 {
+                t.Errorf("Compare(%q, %q) = %d, Compare(%q, %q) = %d; inconsistent",
+                    a, b, result, b, a, reverse)
+            }
+        }
+    })
+}
+```
+
+## 测试覆盖率 (Test Coverage)
+
+### 运行覆盖率 (Running Coverage)
+
+```bash
+# Temel coverage
+go test -cover ./...
+
+# Coverage profili oluştur
+go test -coverprofile=coverage.out ./...
+
+# Coverage'ı tarayıcıda görüntüle
+go tool cover -html=coverage.out
+
+# Fonksiyona göre coverage görüntüle
+go tool cover -func=coverage.out
+
+# Race detection ile coverage
+go test -race -coverprofile=coverage.out ./...
+```
+
+### 覆盖率目标 (Coverage Targets)
+
+| 代码类型 (Code Type) | 目标 (Target) |
+|----------|-------|
+| 关键业务逻辑 | 100% |
+| 公共 API | 90%+ |
+| 通用代码 | 80%+ |
+| 自动生成的代码 | 排除在外 |
+
+### 从覆盖率中排除自动生成的代码 (Excluding Generated Code from Coverage)
+
+```go
+//go:generate mockgen -source=interface.go -destination=mock_interface.go
+
+// Coverage profile'ında, build tag'leri ile hariç tut:
+// go test -cover -tags=!generate ./...
+```
+
+## HTTP 处理函数测试 (HTTP Handler Tests)
+
+```go
+func TestHealthHandler(t *testing.T) {
+    // Request oluştur
+    req := httptest.NewRequest(http.MethodGet, "/health", nil)
+    w := httptest.NewRecorder()
+
+    // Handler'ı çağır
+    HealthHandler(w, req)
+
+    // Response'u kontrol et
+    resp := w.Result()
+    defer resp.Body.Close()
+
+    if resp.StatusCode != http.StatusOK {
+        t.Errorf("got status %d; want %d", resp.StatusCode, http.StatusOK)
+    }
+
+    body, _ := io.ReadAll(resp.Body)
+    if string(body) != "OK" {
+        t.Errorf("got body %q; want %q", body, "OK")
+    }
+}
+
+func TestAPIHandler(t *testing.T) {
+    tests := []struct {
+        name       string
+        method     string
+        path       string
+        body       string
+        wantStatus int
+        wantBody   string
+    }{
+        {
+            name:       "get user",
+            method:     http.MethodGet,
+            path:       "/users/123",
+            wantStatus: http.StatusOK,
+            wantBody:   `{"id":"123","name":"Alice"}`,
+        },
+        {
+            name:       "not found",
+            method:     http.MethodGet,
+            path:       "/users/999",
+            wantStatus: http.StatusNotFound,
+        },
+        {
+            name:       "create user",
+            method:     http.MethodPost,
+            path:       "/users",
+            body:       `{"name":"Bob"}`,
+            wantStatus: http.StatusCreated,
+        },
+    }
+
+    handler := NewAPIHandler()
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            var body io.Reader
+            if tt.body != "" {
+                body = strings.NewReader(tt.body)
+            }
+
+            req := httptest.NewRequest(tt.method, tt.path, body)
+            req.Header.Set("Content-Type", "application/json")
+            w := httptest.NewRecorder()
+
+            handler.ServeHTTP(w, req)
+
+            if w.Code != tt.wantStatus {
+                t.Errorf("got status %d; want %d", w.Code, tt.wantStatus)
+            }
+
+            if tt.wantBody != "" && w.Body.String() != tt.wantBody {
+                t.Errorf("got body %q; want %q", w.Body.String(), tt.wantBody)
+            }
+        })
+    }
+}
+```
+
+## 测试命令 (Test Commands)
+
+```bash
+# Tüm testleri çalıştır
+go test ./...
+
+# Verbose çıktı ile testleri çalıştır
+go test -v ./...
+
+# Belirli bir testi çalıştır
+go test -run TestAdd ./...
+
+# Pattern ile eşleşen testleri çalıştır
+go test -run "TestUser/Create" ./...
+
+# Race detector ile testleri çalıştır
+go test -race ./...
+
+# Coverage ile testleri çalıştır
+go test -cover -coverprofile=coverage.out ./...
+
+# Sadece kısa testleri çalıştır
+go test -short ./...
+
+# Timeout ile testleri çalıştır
+go test -timeout 30s ./...
+
+# Benchmark'ları çalıştır
+go test -bench=. -benchmem ./...
+
+# Fuzzing çalıştır
+go test -fuzz=FuzzParse -fuzztime=30s ./...
+
+# Test çalışma sayısı (flaky test tespiti için)
+go test -count=10 ./...
+```
+
+## 最佳实践 (Best Practices)
+
+**请务必 (DO):**
+- 先编写测试 (TDD)
+- 使用表格驱动测试实现全面覆盖率
+- 测试行为而非实现
+- 在辅助函数中使用 `t.Helper()`
+- 对独立测试使用 `t.Parallel()`
+- 使用 `t.Cleanup()` 清理资源
+- 使用描述场景的有意义的测试名称
+
+**请勿 (DO NOT):**
+- 不要直接测试私有函数（通过公共 API 测试）
+- 不要在测试中使用 `time.Sleep()`（使用 channel 或 condition）
+- 不要忽略不稳定测试（修复或移除）
+- 不要模拟所有内容（尽可能优先使用集成测试）
+- 不要跳过错误路径测试
+
+## CI/CD 集成 (CI/CD Integration)
+
+```yaml
+# GitHub Actions örneği
+test:
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.22'
+
+    - name: Run tests
+      run: go test -race -coverprofile=coverage.out ./...
+
+    - name: Check coverage
+      run: |
+        go tool cover -func=coverage.out | grep total | awk '{print $3}' | \
+        awk -F'%' '{if ($1 < 80) exit 1}'
+```
+
+**请记住 (Remember)**：测试就是文档。它们展示你的代码应如何使用。请编写清晰的测试并保持更新。
